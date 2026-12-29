@@ -13,6 +13,27 @@
   "yaw_limit_rad": 0.01,
   "yaw_limit_env_override": "STAGE_YAW_LIMIT",
   "weights": "action/franka/weight/*.pt (r4 pure, 8 segments)",
+  "stage_budgets": {
+    "note": "2026-12-15 raised as safety margin; GRASP and LIFT never hit their caps on the baseline",
+    "grasp_max_steps": 260,
+    "lift_max_steps": 700,
+    "transport_max_steps": 500,
+    "lift_timeouts_3seed": 0
+  },
+  "grasp_align": {
+    "status": "implemented, default off, not adopted",
+    "env_flag": "STAGE_GRASP_ALIGN",
+    "mechanism": "gripper closing axis (right_tip-left_tip) rotated onto the nearest cube face pair during REACH",
+    "result_3seed_1500": {
+      "baseline": [1486, 1500],
+      "aligned_band_0_15": [1471, 1500],
+      "lift_failures": [2, 17],
+      "transport_timeouts": [10, 9],
+      "grasp_timeouts": [0, 3]
+    },
+    "note": "alignment trades TRANSPORT stalls for LIFT drops: carries stabler, grips weaker; helps only when grip force tuning is disabled (70.31 -> 97.66% on 128 eps)",
+    "report": "experiments/grasp_align_20261215/README.md"
+  },
   "reference_3seed": {
     "seeds": {
       "65136": [

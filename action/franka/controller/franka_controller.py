@@ -1,9 +1,51 @@
+import math
 import os
 
 import torch
 from torch import Tensor
 
 from action.franka.controller.upright import object_upright_axis_angle_xyzw
+
+
+# [GRASP-ALIGN] edge-alignment settings (see patch_grasp_align.py)
+_GALIGN_ON = os.environ.get("STAGE_GRASP_ALIGN", "0") == "1"
+_GALIGN_KP = float(os.environ.get("STAGE_GRASP_ALIGN_KP", "2.5"))
+_GALIGN_RATE = float(os.environ.get("STAGE_GRASP_ALIGN_RATE", "0.02"))
+_GALIGN_SIGN = float(os.environ.get("STAGE_GRASP_ALIGN_SIGN", "1"))
+_GALIGN_LOG = os.environ.get("STAGE_GRASP_ALIGN_LOG", "").strip()
+_GALIGN_DEBUG_EVERY = int(os.environ.get("STAGE_GRASP_ALIGN_DEBUG_EVERY", "10"))
+_GALIGN_STAGES = frozenset(
+    part.strip().upper()
+    for part in os.environ.get("STAGE_GRASP_ALIGN_STAGES", "REACH,GRASP").split(",")
+    if part.strip()
+)
+_GALIGN_GATE_RAD = float(os.environ.get("STAGE_GRASP_ALIGN_GATE_RAD", "0"))
+_GALIGN_MAX_RAD = float(os.environ.get("STAGE_GRASP_ALIGN_MAX_RAD", "0"))
+_GALIGN_STEPS = [0]
+
+
+def _galign_wrap_pi(value):
+    return (value + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def _galign_yaw_from_quat(quat):
+    x = quat[:, 0]
+    y = quat[:, 1]
+    z = quat[:, 2]
+    w = quat[:, 3]
+    return torch.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+
+
+def _galign_edge_error(state):
+    """Yaw error (rad) between the finger closing axis and the nearest face pair."""
+    quat = torch.as_tensor(state["object_quaternion"], dtype=torch.float32)
+    left = torch.as_tensor(state["left_tip"], dtype=torch.float32)
+    right = torch.as_tensor(state["right_tip"], dtype=torch.float32)
+    axis = right - left
+    object_yaw = _galign_yaw_from_quat(quat)
+    finger_yaw = torch.atan2(axis[:, 1], axis[:, 0])
+    error = _galign_wrap_pi(object_yaw - finger_yaw)
+    return error - torch.round(error / (math.pi / 2.0)) * (math.pi / 2.0)
 
 class FrankaController:
     ACTION_DIM = 5
@@ -98,6 +140,36 @@ class FrankaController:
 
         isaac_action[:, :3] = action[:, :3] * translation_limit
         isaac_action[:, 5] = action[:, 3] * self.yaw_limit_rad
+
+        if action_name in _GALIGN_STAGES and state is not None and _GALIGN_ON:  # [GRASP-ALIGN]
+            edge_error = _galign_edge_error(state)
+            align_command = torch.clamp(_GALIGN_KP * edge_error, -1.0, 1.0) * _GALIGN_RATE
+            if _GALIGN_MAX_RAD > 0.0:
+                too_far = edge_error.abs() > _GALIGN_MAX_RAD
+                align_command = torch.where(
+                    too_far, torch.zeros_like(align_command), align_command
+                )
+            isaac_action[:, 5] = align_command * _GALIGN_SIGN
+            if _GALIGN_GATE_RAD > 0.0 and action_name == "GRASP":
+                misaligned = edge_error.abs() > _GALIGN_GATE_RAD
+                keep_open = action[:, 4].abs()
+                isaac_action[:, 6] = torch.where(
+                    misaligned, keep_open, isaac_action[:, 6]
+                )
+            if _GALIGN_LOG:
+                _GALIGN_STEPS[0] += 1
+                if _GALIGN_STEPS[0] % max(1, _GALIGN_DEBUG_EVERY) == 1:
+                    with open(_GALIGN_LOG, "a", encoding="utf-8") as handle:
+                        handle.write(
+                            "%d %s mean_abs_err=%.5f mean_cmd=%.5f mean_err=%.5f\n"
+                            % (
+                                _GALIGN_STEPS[0],
+                                action_name,
+                                float(edge_error.abs().mean().item()),
+                                float(align_command.abs().mean().item()),
+                                float(edge_error.mean().item()),
+                            )
+                        )
         isaac_action[:, 6] = action[:, 4]
 
         if (

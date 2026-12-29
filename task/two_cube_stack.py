@@ -19,8 +19,8 @@ ACTION_SEQUENCE = (
 class TwoCubeStackConfig:
     stable_steps: int = 3
     reach_max_steps: int = 600
-    grasp_max_steps: int = 160
-    lift_max_steps: int = 500
+    grasp_max_steps: int = 260
+    lift_max_steps: int = 700
     transport_max_steps: int = 500
     align_max_steps: int = 650
     descend_max_steps: int = 400
